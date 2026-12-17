@@ -4,6 +4,7 @@ import {
   generateApplicationId,
   decodeProtocolBleFinalize,
   decodeProtocolBleSend,
+  decodeProtocolBleSendTransactionId,
   decodePlayerName,
   encodeProtocolComplete,
   finalNonceGattValue,
@@ -55,7 +56,10 @@ function sleep(milliseconds) {
 
 function toBytes(dataView) {
   return new Uint8Array(
-    dataView.buffer.slice(dataView.byteOffset, dataView.byteOffset + dataView.byteLength)
+    dataView.buffer.slice(
+      dataView.byteOffset,
+      dataView.byteOffset + dataView.byteLength
+    )
   );
 }
 
@@ -66,7 +70,11 @@ function describeError(error) {
   return String(error);
 }
 
-async function gattOperation(label, operation, { settleMs = GATT_SETTLE_MS } = {}) {
+async function gattOperation(
+  label,
+  operation,
+  { settleMs = GATT_SETTLE_MS } = {}
+) {
   console.log(`→ ${label}`);
   try {
     const result = await operation();
@@ -83,17 +91,22 @@ async function gattOperation(label, operation, { settleMs = GATT_SETTLE_MS } = {
 }
 
 async function writeWithResponse(characteristic, value, label) {
-  await gattOperation(`${label} (${value.byteLength} bytes, with response)`, async () => {
-    if (typeof characteristic.writeValueWithResponse === "function") {
-      await characteristic.writeValueWithResponse(value);
-      return;
+  await gattOperation(
+    `${label} (${value.byteLength} bytes, with response)`,
+    async () => {
+      if (typeof characteristic.writeValueWithResponse === "function") {
+        await characteristic.writeValueWithResponse(value);
+        return;
+      }
+      if (typeof characteristic.writeValue === "function") {
+        await characteristic.writeValue(value);
+        return;
+      }
+      throw new Error(
+        "This browser does not support GATT writes with response"
+      );
     }
-    if (typeof characteristic.writeValue === "function") {
-      await characteristic.writeValue(value);
-      return;
-    }
-    throw new Error("This browser does not support GATT writes with response");
-  });
+  );
 }
 
 function isAmbiguousRegistrationWriteError(error) {
@@ -118,19 +131,26 @@ async function writeRegistrationApplicationId(characteristic, value) {
     console.warn(
       "The registration write may have reached the mobile app, but the browser did not receive a usable ATT acknowledgement."
     );
-    console.warn("No retry is attempted because the first write may already have succeeded.");
+    console.warn(
+      "No retry is attempted because the first write may already have succeeded."
+    );
     await sleep(1000);
     throw error;
   }
 }
 
 async function writeWithoutResponse(characteristic, value, label) {
-  await gattOperation(`${label} (${value.byteLength} bytes, without response)`, async () => {
-    if (typeof characteristic.writeValueWithoutResponse !== "function") {
-      throw new Error("This browser does not expose writeValueWithoutResponse()");
+  await gattOperation(
+    `${label} (${value.byteLength} bytes, without response)`,
+    async () => {
+      if (typeof characteristic.writeValueWithoutResponse !== "function") {
+        throw new Error(
+          "This browser does not expose writeValueWithoutResponse()"
+        );
+      }
+      await characteristic.writeValueWithoutResponse(value);
     }
-    await characteristic.writeValueWithoutResponse(value);
-  });
+  );
 }
 
 function characteristicValueWaiter(characteristic, timeoutMs, label) {
@@ -141,7 +161,10 @@ function characteristicValueWaiter(characteristic, timeoutMs, label) {
 
   function cleanup() {
     clearTimeout(timer);
-    characteristic.removeEventListener("characteristicvaluechanged", onValue);
+    characteristic.removeEventListener(
+      "characteristicvaluechanged",
+      onValue
+    );
   }
 
   function onValue(event) {
@@ -158,9 +181,16 @@ function characteristicValueWaiter(characteristic, timeoutMs, label) {
       if (settled) return;
       settled = true;
       cleanup();
-      reject(new Error(`Timed out after ${timeoutMs / 1000}s waiting for ${label}`));
+      reject(
+        new Error(
+          `Timed out after ${timeoutMs / 1000}s waiting for ${label}`
+        )
+      );
     }, timeoutMs);
-    characteristic.addEventListener("characteristicvaluechanged", onValue);
+    characteristic.addEventListener(
+      "characteristicvaluechanged",
+      onValue
+    );
   });
 
   return {
@@ -181,7 +211,14 @@ async function getCharacteristics(service) {
     () => service.getCharacteristics(),
     { settleMs: 125 }
   );
-  const byUuid = new Map(discovered.map((characteristic) => [characteristic.uuid, characteristic]));
+
+  const byUuid = new Map(
+    discovered.map((characteristic) => [
+      characteristic.uuid,
+      characteristic,
+    ])
+  );
+
   const requested = {
     protocol: UUIDS.readProtocol,
     name: UUIDS.readName,
@@ -195,142 +232,258 @@ async function getCharacteristics(service) {
   };
 
   const result = {};
+
   for (const [name, uuid] of Object.entries(requested)) {
     const characteristic = byUuid.get(uuid);
+
     if (!characteristic) {
-      throw new Error(`Required characteristic ${name} (${uuid}) was not discovered`);
+      throw new Error(
+        `Required characteristic ${name} (${uuid}) was not discovered`
+      );
     }
+
     result[name] = characteristic;
   }
+
   return result;
 }
 
-async function performExchange(chars, applicationId, nonce, timeoutMs) {
+async function performExchange(
+  chars,
+  applicationId,
+  nonce,
+  timeoutMs
+) {
   const noSettle = { settleMs: 0 };
 
-  await gattOperation("Write application ID", async () => {
-    if (typeof chars.applicationId.writeValueWithResponse === "function") {
-      await chars.applicationId.writeValueWithResponse(applicationIdGattValue(applicationId));
-    } else {
-      await chars.applicationId.writeValue(applicationIdGattValue(applicationId));
-    }
-  }, noSettle);
+  await gattOperation(
+    "Write application ID",
+    async () => {
+      if (
+        typeof chars.applicationId.writeValueWithResponse === "function"
+      ) {
+        await chars.applicationId.writeValueWithResponse(
+          applicationIdGattValue(applicationId)
+        );
+      } else {
+        await chars.applicationId.writeValue(
+          applicationIdGattValue(applicationId)
+        );
+      }
+    },
+    noSettle
+  );
 
-  await gattOperation("Write initial nonce", async () => {
-    await chars.initialNonce.writeValueWithoutResponse(initialNonceGattValue(nonce));
-  }, noSettle);
+  await gattOperation(
+    "Write initial nonce",
+    async () => {
+      await chars.initialNonce.writeValueWithoutResponse(
+        initialNonceGattValue(nonce)
+      );
+    },
+    noSettle
+  );
 
-  const firstWaiter = characteristicValueWaiter(chars.data, timeoutMs, "first DATA indication");
+  const firstWaiter = characteristicValueWaiter(
+    chars.data,
+    timeoutMs,
+    "first DATA indication"
+  );
+
   try {
-    await gattOperation("Enable DATA indications", () => chars.data.startNotifications(), noSettle);
+    await gattOperation(
+      "Enable DATA indications",
+      () => chars.data.startNotifications(),
+      noSettle
+    );
   } catch (error) {
     firstWaiter.cancel("DATA subscription failed");
     throw error;
   }
 
   console.log("→ Wait for first DATA indication");
+
   const firstRaw = await firstWaiter.promise;
-  console.log(`✓ Received first DATA indication (${firstRaw.length} bytes)`);
-  if (firstRaw.length < 303) {
-    throw new Error(
-      `First indication is only ${firstRaw.length} bytes; the negotiated ATT MTU may be insufficient`
+
+  console.log(
+    `✓ Received first DATA indication (${firstRaw.length} bytes)`
+  );
+
+  let transactionId;
+
+  try {
+    const send = decodeProtocolBleSend(firstRaw);
+    validateSend(send, applicationId, nonce);
+    transactionId = send.serverResponse.transactionId;
+  } catch (error) {
+    if (firstRaw.length >= 303) throw error;
+
+    transactionId =
+      decodeProtocolBleSendTransactionId(firstRaw);
+
+    console.warn(
+      `Received a ${firstRaw.length}-byte DATA indication. ` +
+        "Continuing with the transaction ID from the available protobuf prefix because " +
+        "this connection appears to be limited by its ATT MTU."
     );
   }
 
-  const send = decodeProtocolBleSend(firstRaw);
-  validateSend(send, applicationId, nonce);
-  console.log("Transaction ID:", send.serverResponse.transactionId.toString());
+  console.log("Transaction ID:", transactionId.toString());
 
   const complete = await encodeProtocolComplete(
-    send.serverResponse.transactionId,
-    send.serverResponse.nonce
+    transactionId,
+    nonce
   );
-  const finalWaiter = characteristicValueWaiter(chars.data, timeoutMs, "finalize indication (DATA)");
-  const finalWaiterStage = characteristicValueWaiter(chars.stage, timeoutMs, "finalize indication (STAGE)");
-  const finalRacePromise = Promise.race([finalWaiter.promise, finalWaiterStage.promise]);
+
+  const finalWaiter = characteristicValueWaiter(
+    chars.data,
+    timeoutMs,
+    "finalize indication (DATA)"
+  );
+
+  const finalWaiterStage = characteristicValueWaiter(
+    chars.stage,
+    timeoutMs,
+    "finalize indication (STAGE)"
+  );
+
+  const finalRacePromise = Promise.race([
+    finalWaiter.promise,
+    finalWaiterStage.promise,
+  ]);
 
   try {
-    await gattOperation("Enable STAGE indications", () => chars.stage.startNotifications(), noSettle);
+    await gattOperation(
+      "Enable STAGE indications",
+      () => chars.stage.startNotifications(),
+      noSettle
+    );
   } catch (error) {
     finalWaiter.cancel("STAGE subscription failed");
     finalWaiterStage.cancel("STAGE subscription failed");
     throw error;
   }
 
-  await gattOperation("Write RSA completion", async () => {
-    await chars.complete.writeValueWithoutResponse(complete);
-  }, noSettle);
+  await gattOperation(
+    "Write RSA completion",
+    async () => {
+      await chars.complete.writeValueWithoutResponse(complete);
+    },
+    noSettle
+  );
 
   console.log("→ Wait for finalize indication (DATA or STAGE)");
+
   let finalRaw;
+
   try {
     finalRaw = await finalRacePromise;
-    console.log(`✓ Received finalize indication (${finalRaw.length} bytes)`);
+
+    console.log(
+      `✓ Received finalize indication (${finalRaw.length} bytes)`
+    );
   } catch {
-    console.warn("Finalize indication timed out — postcard likely sent");
+    console.warn(
+      "Finalize indication timed out — postcard likely sent"
+    );
     return;
   } finally {
     finalWaiter.cancel();
     finalWaiterStage.cancel();
   }
 
-  await gattOperation("Write final nonce", async () => {
-    if (typeof chars.finalNonce.writeValueWithResponse === "function") {
-      await chars.finalNonce.writeValueWithResponse(finalNonceGattValue(nonce));
-    } else {
-      await chars.finalNonce.writeValue(finalNonceGattValue(nonce));
-    }
-  }, noSettle);
+  await gattOperation(
+    "Write final nonce",
+    async () => {
+      if (
+        typeof chars.finalNonce.writeValueWithResponse === "function"
+      ) {
+        await chars.finalNonce.writeValueWithResponse(
+          finalNonceGattValue(nonce)
+        );
+      } else {
+        await chars.finalNonce.writeValue(
+          finalNonceGattValue(nonce)
+        );
+      }
+    },
+    noSettle
+  );
 
   const finalize = decodeProtocolBleFinalize(finalRaw);
+
   validateFinalize(finalize, applicationId, nonce);
 }
 
 async function doTheThing() {
   if (busy) return;
+
   busy = true;
 
   try {
-    if (!navigator.bluetooth) throw new Error("Web Bluetooth is unavailable");
+    if (!navigator.bluetooth) {
+      throw new Error("Web Bluetooth is unavailable");
+    }
+
     if (!crypto.randomUUID || !crypto.subtle) {
-      throw new Error("Required Web Crypto features are unavailable");
+      throw new Error(
+        "Required Web Crypto features are unavailable"
+      );
     }
 
     console.group(`do the thing — ${CLIENT_VERSION}`);
     console.log("Browser:", navigator.userAgent);
 
     const nonce = randomPeripheralNonce();
+
     console.log("Nonce:", nonce);
 
     setState("requesting-device");
+
     activeDevice = await navigator.bluetooth.requestDevice({
-      filters: [{ services: [UUIDS.advertisementService] }],
+      filters: [
+        {
+          services: [UUIDS.advertisementService],
+        },
+      ],
       optionalServices: [UUIDS.gattService],
     });
-    console.log("Selected device:", activeDevice.name || "unnamed device", "id:", activeDevice.id);
+
+    console.log(
+      "Selected device:",
+      activeDevice.name || "unnamed device",
+      "id:",
+      activeDevice.id
+    );
 
     setState("connecting");
+
     const server = await gattOperation(
       `Connect to ${activeDevice.name || "unnamed device"}`,
       () => activeDevice.gatt.connect(),
       { settleMs: 150 }
     );
+
     const service = await gattOperation(
       "Discover Peripheral primary service",
       () => server.getPrimaryService(UUIDS.gattService),
       { settleMs: 125 }
     );
+
     const chars = await getCharacteristics(service);
 
     setState("reading-device");
+
     const protocolValue = await gattOperation(
       "Read protocol characteristic",
       () => chars.protocol.readValue()
     );
+
     const nameValue = await gattOperation(
       "Read player-name characteristic",
       () => chars.name.readValue()
     );
+
     const modeValue = await gattOperation(
       "Read mode characteristic",
       () => chars.mode.readValue()
@@ -341,14 +494,22 @@ async function doTheThing() {
     const mode = toBytes(modeValue);
 
     if (protocol.length !== 1 || protocol[0] !== 0x01) {
-      throw new Error(`Unsupported protocol value: ${Array.from(protocol).join(",")}`);
+      throw new Error(
+        `Unsupported protocol value: ${Array.from(protocol).join(",")}`
+      );
     }
-    if (mode.length !== 1) throw new Error("Invalid mobile app mode characteristic");
+
+    if (mode.length !== 1) {
+      throw new Error("Invalid mobile app mode characteristic");
+    }
 
     console.log("Player:", playerName);
-    console.log(`Mode: 0x${mode[0].toString(16).padStart(2, "0")}`);
+    console.log(
+      `Mode: 0x${mode[0].toString(16).padStart(2, "0")}`
+    );
 
     let applicationId = localStorage.getItem("applicationId");
+
     if (applicationId) {
       console.log("Reusing stored applicationId");
     } else {
@@ -359,18 +520,38 @@ async function doTheThing() {
 
     if (mode[0] === 0x00) {
       setState("pairing");
+
       await sleep(250);
+
       await writeRegistrationApplicationId(
         chars.applicationId,
         applicationIdGattValue(applicationId)
       );
-      setState("success-pair", `Paired with ${playerName}. Now in GO: Items → Postcard Book → SEND TO NINTENDO SWITCH, then click Connect again`);
+
+      setState(
+        "success-pair",
+        `Paired with ${playerName}. Now in GO: Items → Postcard Book → SEND TO NINTENDO SWITCH, then click Connect again`
+      );
     } else if (mode[0] === 0x01) {
       setState("exchanging");
-      await performExchange(chars, applicationId, nonce, 15_000);
-      setState("success-exchange", `Postcard received from ${playerName}`);
+
+      await performExchange(
+        chars,
+        applicationId,
+        nonce,
+        15_000
+      );
+
+      setState(
+        "success-exchange",
+        `Postcard received from ${playerName}`
+      );
     } else {
-      throw new Error(`Unsupported mobile app mode 0x${mode[0].toString(16).padStart(2, "0")}`);
+      throw new Error(
+        `Unsupported mobile app mode 0x${mode[0]
+          .toString(16)
+          .padStart(2, "0")}`
+      );
     }
 
     console.log("Thing completed.");
@@ -382,6 +563,7 @@ async function doTheThing() {
       console.log("Closing BLE connection…");
       activeDevice.gatt.disconnect();
     }
+
     activeDevice = null;
     busy = false;
     console.groupEnd();
